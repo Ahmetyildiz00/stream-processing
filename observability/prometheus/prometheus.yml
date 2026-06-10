@@ -1,0 +1,26 @@
+# Prometheus scrape config for the stream-processing demo.
+# Scrapes the function (all replicas, via Docker DNS) and the invoker.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # The function is scaled (docker compose --scale function=N). Using the
+  # service name with dns_sd_configs resolves *all* replica IPs, so every
+  # replica's /metrics endpoint is scraped independently.
+  - job_name: "function"
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ["function"]
+        type: A
+        port: 8000
+        refresh_interval: 10s
+
+  - job_name: "invoker"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["invoker:8082"]
+
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -1,0 +1,15 @@
+# Auto-provisioned Prometheus datasource.
+# The fixed UID is referenced by the dashboard JSON so panels resolve correctly
+# (referencing by name renders panels empty — see the project NOTES/GOTCHAS).
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    jsonData:
+      timeInterval: 5s

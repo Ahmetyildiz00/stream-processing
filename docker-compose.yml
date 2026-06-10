@@ -1,0 +1,251 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Serverless-Native Stream Processing — Docker Compose
+#
+# One command up:    make up
+# One command demo:  make demo
+# One command down:  make down
+#
+# Topology:
+#   producer -> kafka(events.raw) -> invoker -> function(HTTP) -> kafka(events.output)
+#                                                     |-> redis (dedup + stats)
+#   observability: prometheus + grafana + jaeger
+# ─────────────────────────────────────────────────────────────────────────────
+
+x-python-build: &python-build
+  # Shared healthcheck cadence for the python services.
+  interval: 10s
+  timeout: 5s
+  retries: 10
+  start_period: 20s
+
+services:
+  # ───────────────────────────── Kafka (KRaft, single node) ──────────────────
+  # KRaft mode: no Zookeeper. Combined broker+controller on one node.
+  # Two listeners: PLAINTEXT (internal :9092) and EXTERNAL (host :29092).
+  kafka:
+    image: apache/kafka:3.7.1
+    container_name: kafka
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Fixed cluster id so KRaft storage is deterministic across restarts.
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    healthcheck:
+      # Broker is ready when the API versions probe succeeds.
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks: [streamnet]
+
+  # ───────────────────────────── Kafka topic bootstrap ───────────────────────
+  # Runs once after the broker is healthy, creates the three topics, then exits.
+  kafka-init:
+    image: apache/kafka:3.7.1
+    container_name: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      TOPIC_RAW: ${TOPIC_RAW:-events.raw}
+      TOPIC_OUTPUT: ${TOPIC_OUTPUT:-events.output}
+      TOPIC_DLQ: ${TOPIC_DLQ:-events.dlq}
+      TOPIC_PARTITIONS: ${TOPIC_PARTITIONS:-3}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        BS=kafka:9092
+        create() {
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server $$BS \
+            --create --if-not-exists --topic "$$1" \
+            --partitions "$$2" --replication-factor 1
+        }
+        echo "Creating topics..."
+        create "$$TOPIC_RAW"    "$$TOPIC_PARTITIONS"
+        create "$$TOPIC_OUTPUT" "$$TOPIC_PARTITIONS"
+        create "$$TOPIC_DLQ"    1
+        echo "Topics present:"
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server $$BS --list
+        echo "kafka-init done."
+    networks: [streamnet]
+    restart: "no"
+
+  # ───────────────────────────── Redis (AOF persistence) ─────────────────────
+  redis:
+    image: redis:7.2-alpine
+    container_name: redis
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    volumes:
+      - redis-data:/data
+    networks: [streamnet]
+
+  # ───────────────────────────── Jaeger (tracing, OTLP) ──────────────────────
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    container_name: jaeger
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:14269/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [streamnet]
+
+  # ───────────────────────────── Prometheus ──────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=2h"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [streamnet]
+
+  # ───────────────────────────── Grafana ─────────────────────────────────────
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: grafana
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_USERS_DEFAULT_THEME: dark
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [streamnet]
+
+  # ───────────────────────────── Function (of-watchdog) ──────────────────────
+  function:
+    build:
+      context: ./function
+    # No container_name — must be scalable (docker compose up --scale function=3).
+    expose:
+      - "8080"   # of-watchdog invoke port
+      - "8000"   # prometheus /metrics (8081 is taken by of-watchdog's own metrics)
+    environment:
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
+      TOPIC_OUTPUT: ${TOPIC_OUTPUT:-events.output}
+      TOPIC_DLQ: ${TOPIC_DLQ:-events.dlq}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      DEDUP_TTL_SECONDS: ${DEDUP_TTL_SECONDS:-86400}
+      FILTER_VALUE_MIN: ${FILTER_VALUE_MIN:-0}
+      FILTER_VALUE_MAX: ${FILTER_VALUE_MAX:-1000}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4317}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME_FUNCTION:-stream-function}
+      METRICS_PORT: "8000"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # of-watchdog writes /tmp/.lock once the upstream process is ready.
+      test: ["CMD-SHELL", "test -f /tmp/.lock || exit 1"]
+      <<: *python-build
+    networks: [streamnet]
+
+  # ───────────────────────────── Invoker (Kafka consumer sidecar) ────────────
+  invoker:
+    build:
+      context: ./invoker
+    container_name: invoker
+    environment:
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
+      TOPIC_RAW: ${TOPIC_RAW:-events.raw}
+      TOPIC_DLQ: ${TOPIC_DLQ:-events.dlq}
+      FUNCTION_URL: ${FUNCTION_URL:-http://function:8080}
+      INVOKER_GROUP_ID: ${INVOKER_GROUP_ID:-stream-invoker}
+      INVOKER_MAX_RETRIES: ${INVOKER_MAX_RETRIES:-4}
+      INVOKER_BACKOFF_BASE: ${INVOKER_BACKOFF_BASE:-0.2}
+      INVOKER_CONCURRENCY: ${INVOKER_CONCURRENCY:-32}
+      INVOKER_BATCH_SIZE: ${INVOKER_BATCH_SIZE:-200}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4317}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME_INVOKER:-stream-invoker}
+      METRICS_PORT: "8082"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    expose:
+      - "8082"   # prometheus /metrics
+    depends_on:
+      kafka:
+        condition: service_healthy
+      function:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:8082/metrics >/dev/null 2>&1 || exit 1"]
+      <<: *python-build
+    networks: [streamnet]
+
+  # ───────────────────────────── Load generator / demo verifier ──────────────
+  # Run-on-demand (profile: tools) — not started by `make up`. Driven by
+  # `make demo` / `make load` via `docker compose run --rm loadgen <script> ...`.
+  loadgen:
+    build:
+      context: ./loadgen
+    profiles: ["tools"]
+    environment:
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
+      TOPIC_RAW: ${TOPIC_RAW:-events.raw}
+      TOPIC_OUTPUT: ${TOPIC_OUTPUT:-events.output}
+    networks: [streamnet]
+
+networks:
+  streamnet:
+    driver: bridge
+
+volumes:
+  kafka-data:
+  redis-data:
