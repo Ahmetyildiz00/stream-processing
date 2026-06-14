@@ -42,26 +42,33 @@ def make_producer() -> Producer:
     )
 
 
-def build_record(message_id: str) -> dict:
+def build_record(message_id: str, *, out_of_range: bool = False) -> dict:
+    # By default value is in [0,1000) so it PASSES the business filter; with
+    # out_of_range=True it is forced above the max so it gets FILTERED.
+    value = round(random.uniform(2000, 5000), 2) if out_of_range else round(random.uniform(0, 999), 2)
     return {
         "messageID": message_id,
         "payload": {
-            # Keep value in [0,1000) so it passes the default business filter,
-            # guaranteeing every unique id produces an output (deterministic demo).
-            "value": round(random.uniform(0, 999), 2),
+            "value": value,
             "category": random.choice(CATEGORIES),
         },
         "source": "loadgen",
     }
 
 
-def send(producer: Producer, message_id: str) -> None:
-    rec = build_record(message_id)
+def send(producer: Producer, message_id: str, *, out_of_range: bool = False) -> None:
+    rec = build_record(message_id, out_of_range=out_of_range)
     producer.produce(
         TOPIC_RAW,
         key=message_id.encode("utf-8"),
         value=json.dumps(rec).encode("utf-8"),
     )
+
+
+def send_raw(producer: Producer, key: str, raw_value: bytes) -> None:
+    """Send an arbitrary (possibly malformed) payload — used by the malformed
+    scenario to exercise the function's validation + DLQ path."""
+    producer.produce(TOPIC_RAW, key=key.encode("utf-8"), value=raw_value)
 
 
 def run_demo(count: int, duplicates: int, seed: int, prefix: str) -> None:
@@ -87,6 +94,49 @@ def run_demo(count: int, duplicates: int, seed: int, prefix: str) -> None:
         f"{unique_n} unique ids + {duplicates} duplicates."
     )
     print(f"Expected distinct outputs after dedup: {unique_n}")
+
+
+def run_all_duplicate(count: int, seed: int, prefix: str) -> None:
+    """Send `count` messages that are ALL the SAME messageID. Expected distinct
+    outputs after dedup: exactly 1. Proves dedup under heavy repetition."""
+    random.seed(seed)
+    the_id = f"{prefix}-DUP-{uuid.uuid4().hex[:8]}"
+    producer = make_producer()
+    for _ in range(count):
+        send(producer, the_id)
+    producer.flush(timeout=30)
+    print(f"Produced {count} messages, all with the SAME id '{the_id}'.")
+    print("Expected distinct outputs after dedup: 1")
+
+
+def run_all_filtered(count: int, seed: int, prefix: str) -> None:
+    """Send `count` unique messages whose value is OUT OF RANGE. Every one is
+    dropped by the business filter. Expected distinct outputs: 0."""
+    random.seed(seed)
+    producer = make_producer()
+    for i in range(count):
+        send(producer, f"{prefix}-{i:04d}-{uuid.uuid4().hex[:8]}", out_of_range=True)
+    producer.flush(timeout=30)
+    print(f"Produced {count} unique OUT-OF-RANGE messages (all should be filtered).")
+    print("Expected distinct outputs after filter: 0")
+
+
+def run_malformed(count: int, seed: int, prefix: str) -> None:
+    """Send `count` malformed/invalid messages. The function rejects each with
+    400 and the invoker routes them to events.dlq. Expected outputs: 0, DLQ: count."""
+    random.seed(seed)
+    producer = make_producer()
+    broken = [
+        b"{not valid json",
+        b'{"payload":{"value":1}}',          # missing messageID
+        b'{"messageID":"x"}',                  # missing payload
+        b"",                                    # empty
+    ]
+    for i in range(count):
+        send_raw(producer, f"{prefix}-bad-{i:04d}", broken[i % len(broken)])
+    producer.flush(timeout=30)
+    print(f"Produced {count} MALFORMED messages (all should be routed to DLQ).")
+    print(f"Expected distinct outputs: 0, expected DLQ: {count}")
 
 
 def run_load(rate: int, duration: int, seed: int) -> None:
@@ -122,10 +172,26 @@ def main():
         default="msg",
         help="messageID prefix — lets a run be counted in isolation by the verifier",
     )
+    ap.add_argument(
+        "--mode",
+        default="auto",
+        choices=["auto", "demo", "all-duplicate", "all-filtered", "malformed", "load"],
+        help="scenario to run (auto: load if --rate>0 else demo)",
+    )
     args = ap.parse_args()
 
-    if args.rate > 0:
-        run_load(args.rate, args.duration, args.seed)
+    mode = args.mode
+    if mode == "auto":
+        mode = "load" if args.rate > 0 else "demo"
+
+    if mode == "load":
+        run_load(args.rate or 500, args.duration, args.seed)
+    elif mode == "all-duplicate":
+        run_all_duplicate(args.count, args.seed, args.prefix)
+    elif mode == "all-filtered":
+        run_all_filtered(args.count, args.seed, args.prefix)
+    elif mode == "malformed":
+        run_malformed(args.count, args.seed, args.prefix)
     else:
         run_demo(args.count, args.duplicates, args.seed, args.prefix)
 

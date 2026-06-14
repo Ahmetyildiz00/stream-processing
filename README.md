@@ -1,5 +1,7 @@
 # Serverless-Native Stream Processing
 
+> 🇹🇷 Türkçe sürüm için bkz. [README.tr.md](README.tr.md).
+
 A distributed, serverless-native stream processor with **at-least-once delivery**
 and **Redis-based deduplication**. Events flow through Kafka into an
 OpenFaaS-compatible function (built on `of-watchdog`) that validates, filters,
@@ -63,9 +65,21 @@ All services should read `(healthy)`.
 
 | Service     | URL                          | Notes                                   |
 |-------------|------------------------------|-----------------------------------------|
+| **Control Panel** | **http://localhost:8090** | **One-click test scenarios + live metrics + message feed** |
 | Grafana     | http://localhost:3000        | Dashboard **Stream Processing** (anon admin) |
 | Prometheus  | http://localhost:9090        | Targets at `/targets`                   |
 | Jaeger      | http://localhost:16686       | Traces for `stream-invoker` + `stream-function` |
+
+### Web Control Panel (easiest way to drive the demo)
+
+Open **http://localhost:8090** for a single-page UI that runs every test scenario
+with one click (demo, all-duplicate, idempotency, all-filtered, malformed→DLQ,
+load, chaos-redis, chaos-function), shows **live metrics** (pulled from
+Prometheus), and streams the **live message feed** from `events.output` /
+`events.dlq` / `events.raw`. Each scenario streams its log and ends with a clear
+PASS/FAIL. The panel mounts the
+host Docker socket so the chaos scenarios can stop/kill containers; `chaos-function`
+needs ≥2 replicas first (`docker compose up -d --scale function=3`).
 
 ---
 

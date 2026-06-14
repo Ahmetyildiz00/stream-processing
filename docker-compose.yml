@@ -229,6 +229,38 @@ services:
       <<: *python-build
     networks: [streamnet]
 
+  # ───────────────────────────── Control Panel (web UI) ──────────────────────
+  # Tek sayfalik web arayuz: test senaryolarini butonla calistir, canli metrikleri
+  # ve mesaj akisini izle. Docker soketi mount edilir (chaos senaryolari icin).
+  control-panel:
+    build:
+      context: ./control-panel
+    container_name: control-panel
+    ports:
+      - "8090:8090"
+    environment:
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
+      TOPIC_RAW: ${TOPIC_RAW:-events.raw}
+      TOPIC_OUTPUT: ${TOPIC_OUTPUT:-events.output}
+      TOPIC_DLQ: ${TOPIC_DLQ:-events.dlq}
+      FILTER_VALUE_MIN: ${FILTER_VALUE_MIN:-0}
+      FILTER_VALUE_MAX: ${FILTER_VALUE_MAX:-1000}
+      PROMETHEUS_URL: http://prometheus:9090
+      COMPOSE_PROJECT_NAME: stream-processing
+    volumes:
+      # Chaos senaryolari (container durdur/oldur) icin host docker soketi.
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:8090/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [streamnet]
+
   # ───────────────────────────── Load generator / demo verifier ──────────────
   # Run-on-demand (profile: tools) — not started by `make up`. Driven by
   # `make demo` / `make load` via `docker compose run --rm loadgen <script> ...`.

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stream Processing — Control Panel</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3;
+    --muted:#8b949e; --accent:#388bfd; --ok:#3fb950; --bad:#f85149; --warn:#d29922;
+    --chip:#21262d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Segoe UI,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+  header{padding:14px 22px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:14px}
+  header h1{font-size:18px;margin:0}
+  header .links{margin-left:auto;display:flex;gap:14px;font-size:13px}
+  header a{color:var(--accent);text-decoration:none}
+  .wrap{display:grid;grid-template-columns:340px 1fr;gap:16px;padding:16px;max-width:1500px;margin:0 auto}
+  .col{display:flex;flex-direction:column;gap:16px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin:0 0 12px}
+  /* metric counters */
+  .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .metric{background:var(--chip);border:1px solid var(--border);border-radius:8px;padding:10px}
+  .metric .v{font-size:24px;font-weight:700}
+  .metric .l{font-size:11px;color:var(--muted);margin-top:2px}
+  .metric.good .v{color:var(--ok)} .metric.blue .v{color:var(--accent)}
+  .metric.warn .v{color:var(--warn)} .metric.bad .v{color:var(--bad)}
+  /* scenario buttons */
+  .scenario{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;
+    background:var(--chip);border:1px solid var(--border);border-radius:8px;padding:10px 12px;
+    color:var(--fg);cursor:pointer;margin-bottom:8px;transition:.15s}
+  .scenario:hover{border-color:var(--accent)}
+  .scenario:disabled{opacity:.5;cursor:not-allowed}
+  .scenario .t{font-weight:600;font-size:13px}
+  .scenario .d{font-size:11px;color:var(--muted)}
+  .scenario.chaos{border-left:3px solid var(--warn)}
+  /* job log */
+  #joblog{background:#010409;border:1px solid var(--border);border-radius:8px;padding:10px;
+    height:200px;overflow:auto;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap}
+  .badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600}
+  .badge.ok{background:rgba(63,185,80,.15);color:var(--ok)}
+  .badge.bad{background:rgba(248,81,73,.15);color:var(--bad)}
+  .badge.run{background:rgba(56,139,253,.15);color:var(--accent)}
+  /* feed table */
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--panel)}
+  .feedbox{height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px}
+  .tag{padding:1px 7px;border-radius:8px;font-size:11px;font-weight:600}
+  .tag.processed{background:rgba(63,185,80,.15);color:var(--ok)}
+  .tag.duplicate{background:rgba(56,139,253,.15);color:var(--accent)}
+  .tag.filtered{background:rgba(210,153,34,.15);color:var(--warn)}
+  .tag.dlq{background:rgba(248,81,73,.15);color:var(--bad)}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  textarea{width:100%;background:#010409;color:var(--fg);border:1px solid var(--border);
+    border-radius:8px;padding:8px;font-family:Consolas,monospace;font-size:12px;min-height:90px}
+  button.send{margin-top:8px;background:var(--accent);border:0;color:#fff;padding:8px 16px;
+    border-radius:8px;cursor:pointer;font-weight:600}
+  .tabs{display:flex;gap:6px;margin-bottom:8px}
+  .tab{padding:4px 12px;border:1px solid var(--border);border-radius:8px;background:var(--chip);
+    cursor:pointer;font-size:12px;color:var(--muted)}
+  .tab.active{color:var(--fg);border-color:var(--accent)}
+  .dot{height:8px;width:8px;border-radius:50%;display:inline-block;margin-right:6px;background:var(--ok)}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot"></span>
+  <h1>Stream Processing — Control Panel</h1>
+  <div class="links">
+    <a href="http://localhost:3000" target="_blank">Grafana ↗</a>
+    <a href="http://localhost:16686" target="_blank">Jaeger ↗</a>
+    <a href="http://localhost:9090" target="_blank">Prometheus ↗</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <!-- LEFT: scenarios -->
+  <div class="col">
+    <div class="card">
+      <h2>Test Scenarios</h2>
+      <div id="scenarios"></div>
+    </div>
+  </div>
+
+  <!-- RIGHT: metrics + job + feed -->
+  <div class="col">
+    <div class="card">
+      <h2>Live Metrics
+        <button id="resetbtn" onclick="resetMetrics()"
+          style="float:right;font-size:11px;font-weight:600;background:var(--chip);
+          color:var(--muted);border:1px solid var(--border);border-radius:6px;
+          padding:2px 10px;cursor:pointer">Reset</button>
+      </h2>
+      <div class="metrics">
+        <div class="metric good"><div class="v" id="m_processed">–</div><div class="l">Processed</div></div>
+        <div class="metric blue"><div class="v" id="m_deduplicated">–</div><div class="l">Deduplicated</div></div>
+        <div class="metric good"><div class="v" id="m_written">–</div><div class="l">Written</div></div>
+        <div class="metric warn"><div class="v" id="m_filtered">–</div><div class="l">Filtered</div></div>
+        <div class="metric bad"><div class="v" id="m_dlq">–</div><div class="l">DLQ</div></div>
+        <div class="metric"><div class="v" id="m_replicas">–</div><div class="l">Replicas</div></div>
+        <div class="metric blue"><div class="v" id="m_throughput">–</div><div class="l">msg/s</div></div>
+        <div class="metric"><div class="v" id="m_p99_ms">–</div><div class="l">P99 ms</div></div>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:8px">
+        Dedup rate: <b id="m_dedup_rate">–</b> &nbsp;|&nbsp; P50: <b id="m_p50_ms">–</b> ms
+        &nbsp;|&nbsp; Inflight: <b id="m_inflight">–</b>
+      </div>
+      <div style="font-size:10px;color:var(--muted);margin-top:6px">
+        Counters are shown relative to the start of each test run (auto-reset on Run).
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Running Scenario <span id="jobbadge"></span></h2>
+      <div id="joblog">Pick a scenario and run it...</div>
+    </div>
+
+    <div class="card">
+      <h2>Live Message Feed</h2>
+      <div class="tabs">
+        <div class="tab active" data-topic="output" onclick="switchFeed('output')">events.output</div>
+        <div class="tab" data-topic="dlq" onclick="switchFeed('dlq')">events.dlq</div>
+        <div class="tab" data-topic="raw" onclick="switchFeed('raw')">events.raw</div>
+      </div>
+      <div class="feedbox">
+        <table>
+          <thead><tr><th>time</th><th>messageID</th><th>status/category</th><th>value</th></tr></thead>
+          <tbody id="feed"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── Scenarios ───────────────────────────────────────────────
+let running = false;
+async function loadScenarios(){
+  const r = await fetch('/api/scenarios'); const d = await r.json();
+  const box = document.getElementById('scenarios');
+  box.innerHTML = '';
+  d.scenarios.forEach(s=>{
+    const b = document.createElement('button');
+    b.className = 'scenario' + (s.chaos ? ' chaos' : '');
+    b.innerHTML = `<span class="t">${s.title}</span><span class="d">${s.desc}</span>`;
+    b.onclick = ()=>runScenario(s.key, b);
+    box.appendChild(b);
+  });
+}
+async function runScenario(key){
+  if(running) return;
+  running = true;
+  document.querySelectorAll('.scenario').forEach(x=>x.disabled=true);
+  setBadge('run','running...');
+  const log = document.getElementById('joblog'); log.textContent='';
+  const r = await fetch('/api/run/'+key, {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const {job_id} = await r.json();
+  poll(job_id);
+}
+async function poll(id){
+  const r = await fetch('/api/jobs/'+id); const j = await r.json();
+  const log = document.getElementById('joblog');
+  log.textContent = j.logs.join('\n'); log.scrollTop = log.scrollHeight;
+  if(j.done){
+    setBadge(j.passed?'ok':'bad', j.passed?'PASSED ✅':'FAILED ❌');
+    running=false; document.querySelectorAll('.scenario').forEach(x=>x.disabled=false);
+    return;
+  }
+  setTimeout(()=>poll(id), 800);
+}
+function setBadge(cls,txt){
+  document.getElementById('jobbadge').innerHTML = `<span class="badge ${cls}">${txt}</span>`;
+}
+
+// ── Metrics ─────────────────────────────────────────────────
+async function loadMetrics(){
+  try{
+    const r = await fetch('/api/metrics'); const m = await r.json();
+    const set=(id,val,fmt)=>{const e=document.getElementById('m_'+id);
+      if(!e) return; e.textContent = (val===null||val===undefined)?'–':(fmt?fmt(val):val);};
+    set('processed',m.processed); set('deduplicated',m.deduplicated);
+    set('written',m.written); set('filtered',m.filtered); set('dlq',m.dlq);
+    set('replicas',m.replicas); set('throughput',m.throughput,v=>v.toFixed(0));
+    set('p99_ms',m.p99_ms,v=>v.toFixed(1)); set('p50_ms',m.p50_ms,v=>v.toFixed(1));
+    set('inflight',m.inflight);
+    set('dedup_rate',m.dedup_rate,v=>(v*100).toFixed(1)+'%');
+  }catch(e){}
+}
+
+// ── Live feed (SSE) ─────────────────────────────────────────
+let es=null, curTopic='output';
+function switchFeed(topic){
+  curTopic=topic;
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.topic===topic));
+  document.getElementById('feed').innerHTML='';
+  if(es) es.close();
+  es = new EventSource('/api/stream/'+topic);
+  es.onmessage = ev=>{
+    const d = JSON.parse(ev.data);
+    const tb = document.getElementById('feed');
+    const tr = document.createElement('tr');
+    const t = new Date(d.ts*1000).toLocaleTimeString();
+    let statusCell;
+    if(topic==='dlq'){ statusCell = '<span class="tag dlq">DLQ</span>'; }
+    else if(topic==='output'){ statusCell = '<span class="tag processed">'+(d.category||'processed')+'</span>'; }
+    else { statusCell = d.category || '–'; }
+    tr.innerHTML = `<td>${t}</td><td>${d.messageID||d.key||'–'}</td><td>${statusCell}</td><td>${d.value??'–'}</td>`;
+    tb.insertBefore(tr, tb.firstChild);
+    while(tb.children.length>60) tb.removeChild(tb.lastChild);
+  };
+}
+
+async function resetMetrics(){
+  await fetch('/api/reset', {method:'POST'});
+  loadMetrics();
+}
+
+loadScenarios();
+loadMetrics(); setInterval(loadMetrics, 2000);
+switchFeed('output');
+</script>
+</body>
+</html>
