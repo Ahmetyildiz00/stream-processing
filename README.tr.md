@@ -308,9 +308,9 @@ docker compose run --rm loadgen verify_output.py --expect-unique 70 --expect-tot
 # Beklenen: DEMO PASSED ✅ (70/70 unique outputs, 30 duplicates skipped)
 ```
 
-> **Windows / PowerShell** için hazır script: `.\demo.ps1` (her çalıştırmada
-> sistemi hazırlar, benzersiz önekle demoyu çalıştırır, PASS/FAIL basar).
-> Temiz başlangıç için: `.\demo.ps1 -Fresh`.
+> **PowerShell** kullanıyorsanız `$(date +%s)` yerine `$(Get-Date -Format
+> 'yyyyMMddHHmmss')` ile önek üretin; gerisi aynıdır. (En kolay yol yine de
+> **Kontrol Paneli** üzerinden demo senaryosunu çalıştırmaktır.)
 
 ### 7.2. producer.py senaryo modları
 `loadgen/producer.py` farklı senaryo modlarını destekler (`--mode`):
@@ -417,7 +417,6 @@ control-panel/ Web arayüz: FastAPI backend (senaryo/metrik/akış) + tek sayfa 
 observability/ prometheus.yml + otomatik sağlanan Grafana veri kaynağı & panosu
 chaos/         kill-redis.sh, crash-function.sh  (veri kaybı yok kanıtları)
 docs/          ARCHITECTURE, API, BENCHMARKS, UPGRADE_TO_K8S
-demo.ps1       Windows için tek komutluk demo script'i
 ```
 
 ---
