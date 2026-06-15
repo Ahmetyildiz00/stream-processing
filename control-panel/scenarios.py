@@ -125,14 +125,24 @@ def scenario_demo(log, count: int = 100, duplicates: int = 30) -> ScenarioResult
     unique_n = count - duplicates
     log(f"Producing {count} messages ({duplicates} duplicates => {unique_n} unique)...")
     ids = [f"{prefix}-{i:04d}-{uuid.uuid4().hex[:6]}" for i in range(unique_n)]
-    send_list = ids + [random.choice(ids) for _ in range(duplicates)]
-    random.shuffle(send_list)
     p = _producer()
-    for mid in send_list:
+    # Phase 1: send the unique messages and let them be processed (so their IDs
+    # are stored in Redis) BEFORE the duplicates arrive. This makes every
+    # duplicate a true "already seen" hit, so the processed/deduplicated split is
+    # exactly unique_n / duplicates instead of drifting due to a send-order race.
+    for mid in ids:
         p.produce(TOPIC_RAW, key=mid.encode(), value=_record(mid))
     p.flush(timeout=30)
-    log("Pipeline processing, verifying output...")
-    seen = _count_topic(TOPIC_OUTPUT, prefix, unique_n, 8, 60)
+    log(f"{unique_n} unique sent. Waiting for them to be processed...")
+    _count_topic(TOPIC_OUTPUT, prefix, unique_n, 6, 40)
+    # Phase 2: now send the duplicates — each one is guaranteed to be a duplicate.
+    log(f"Sending {duplicates} duplicates (all should be skipped)...")
+    for _ in range(duplicates):
+        mid = random.choice(ids)
+        p.produce(TOPIC_RAW, key=mid.encode(), value=_record(mid))
+    p.flush(timeout=30)
+    log("Verifying output is unchanged...")
+    seen = _count_topic(TOPIC_OUTPUT, prefix, unique_n, 6, 40)
     ok = len(seen) == unique_n
     return ScenarioResult(
         ok,

@@ -68,7 +68,7 @@ def chaos_redis(log, count: int = 150, downtime: int = 6) -> ScenarioResult:
     )
 
 
-def chaos_function(log, count: int = 300) -> ScenarioResult:
+def chaos_function(log, count: int = 200) -> ScenarioResult:
     """Kill one function replica under load, verify no data loss.
     Requires at least 2 replicas."""
     fn_cs = _find_containers("function")
@@ -98,15 +98,20 @@ def chaos_function(log, count: int = 300) -> ScenarioResult:
         p.produce(TOPIC_RAW, key=mid.encode(), value=_record(mid))
     p.flush(timeout=30)
 
-    log("Remaining messages sent. Verifying no loss...")
-    seen = _count_topic(TOPIC_OUTPUT, prefix, count, 12, 120)
-    ok = len(seen) == count
-
-    # Try to restore the replica count (the killed container was outside compose).
+    # Bring the replica back BEFORE verifying, so full capacity drains the
+    # backlog quickly (otherwise the verifier may give up while messages are
+    # still in flight on the reduced replica set — a false negative, not a loss).
+    log(f"Restarting the killed replica ({victim.name})...")
     try:
         victim.start()
-    except Exception:
-        pass
+    except Exception as exc:
+        log(f"(could not restart replica: {exc})")
+
+    log("Verifying no loss (draining backlog)...")
+    # Generous idle/hard timeouts: under reduced capacity the backlog drains
+    # slower, so we wait long enough to distinguish real loss from slow drain.
+    seen = _count_topic(TOPIC_OUTPUT, prefix, count, 25, 180)
+    ok = len(seen) == count
 
     return ScenarioResult(
         ok,

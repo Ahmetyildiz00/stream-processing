@@ -6,9 +6,9 @@
 <title>Stream Processing — Control Panel</title>
 <style>
   :root{
-    --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3;
-    --muted:#8b949e; --accent:#388bfd; --ok:#3fb950; --bad:#f85149; --warn:#d29922;
-    --chip:#21262d;
+    --bg:#f6f8fa; --panel:#ffffff; --border:#d0d7de; --fg:#1f2328;
+    --muted:#656d76; --accent:#0969da; --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700;
+    --chip:#f6f8fa; --code:#f6f8fa;
   }
   *{box-sizing:border-box}
   body{margin:0;font-family:Segoe UI,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
@@ -37,8 +37,8 @@
   .scenario .d{font-size:11px;color:var(--muted)}
   .scenario.chaos{border-left:3px solid var(--warn)}
   /* job log */
-  #joblog{background:#010409;border:1px solid var(--border);border-radius:8px;padding:10px;
-    height:200px;overflow:auto;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap}
+  #joblog{background:var(--code);border:1px solid var(--border);border-radius:8px;padding:10px;
+    height:200px;overflow:auto;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;color:var(--fg)}
   .badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600}
   .badge.ok{background:rgba(63,185,80,.15);color:var(--ok)}
   .badge.bad{background:rgba(248,81,73,.15);color:var(--bad)}
@@ -54,7 +54,7 @@
   .tag.filtered{background:rgba(210,153,34,.15);color:var(--warn)}
   .tag.dlq{background:rgba(248,81,73,.15);color:var(--bad)}
   .row2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-  textarea{width:100%;background:#010409;color:var(--fg);border:1px solid var(--border);
+  textarea{width:100%;background:var(--code);color:var(--fg);border:1px solid var(--border);
     border-radius:8px;padding:8px;font-family:Consolas,monospace;font-size:12px;min-height:90px}
   button.send{margin-top:8px;background:var(--accent);border:0;color:#fff;padding:8px 16px;
     border-radius:8px;cursor:pointer;font-weight:600}
@@ -195,12 +195,15 @@ let es=null, curTopic='output';
 function switchFeed(topic){
   curTopic=topic;
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.topic===topic));
-  document.getElementById('feed').innerHTML='';
+  const feed = document.getElementById('feed');
+  feed.innerHTML='<tr id="feedhint"><td colspan="4" style="color:var(--muted);padding:14px">'
+    + 'Live feed — run a scenario and messages will stream here in real time.</td></tr>';
   if(es) es.close();
   es = new EventSource('/api/stream/'+topic);
   es.onmessage = ev=>{
     const d = JSON.parse(ev.data);
     const tb = document.getElementById('feed');
+    const hint = document.getElementById('feedhint'); if(hint) hint.remove();
     const tr = document.createElement('tr');
     const t = new Date(d.ts*1000).toLocaleTimeString();
     let statusCell;

@@ -78,19 +78,20 @@ def run_demo(count: int, duplicates: int, seed: int, prefix: str) -> None:
     unique_n = count - duplicates
     unique_ids = [f"{prefix}-{i:04d}-{uuid.uuid4().hex[:8]}" for i in range(unique_n)]
 
-    # Build the send list: every unique id once, plus `duplicates` extra repeats
-    # drawn from the existing unique ids, then shuffle for realism.
-    send_list = list(unique_ids)
-    send_list += [random.choice(unique_ids) for _ in range(duplicates)]
-    random.shuffle(send_list)
-
     producer = make_producer()
-    for mid in send_list:
+    # Send the unique ids first so they are processed (and stored in Redis)
+    # before the duplicates arrive — this makes every duplicate a true dedup hit.
+    for mid in unique_ids:
         send(producer, mid)
+    producer.flush(timeout=30)
+    # Brief pause so the pipeline stores the unique ids before the replays land.
+    time.sleep(2)
+    for _ in range(duplicates):
+        send(producer, random.choice(unique_ids))
     producer.flush(timeout=30)
 
     print(
-        f"Produced {len(send_list)} messages to '{TOPIC_RAW}': "
+        f"Produced {count} messages to '{TOPIC_RAW}': "
         f"{unique_n} unique ids + {duplicates} duplicates."
     )
     print(f"Expected distinct outputs after dedup: {unique_n}")

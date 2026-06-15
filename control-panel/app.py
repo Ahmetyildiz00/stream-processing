@@ -52,6 +52,11 @@ def _run_job(job_id: str, key: str, params: dict):
     try:
         fn = ALL[key]["fn"]
         log(f"Scenario started: {ALL[key]['title']}")
+        # Wait for any leftover processing from a previous run to settle, then
+        # capture the metric baseline from a FRESH Prometheus scrape. Prometheus
+        # scrapes every 5s, so without this the baseline can be a few seconds
+        # stale and a previous run's tail leaks into this run's counters.
+        _settle_and_baseline(log)
         result = fn(log, **params)
         job["passed"] = result.passed
         job["summary"] = result.summary
@@ -86,8 +91,6 @@ async def run_scenario(key: str, request: Request):
     except Exception:
         params = {}
     params = params or {}
-    # Re-baseline the cumulative counters so this run's metrics start from 0.
-    _capture_baseline()
     job_id = uuid.uuid4().hex[:12]
     with _jobs_lock:
         _jobs[job_id] = {
@@ -164,6 +167,31 @@ def _capture_baseline():
             _baseline[name] = raw.get(name) or 0.0
 
 
+# Prometheus scrape interval (see observability/prometheus/prometheus.yml).
+_SCRAPE_INTERVAL = 5.0
+
+
+def _settle_and_baseline(log):
+    """Wait for in-flight work to drain, then baseline from a fresh scrape.
+
+    Two timing problems are handled here so each run's counters start from a
+    clean 0:
+      1. A previous run may still have messages in flight — wait until the
+         invoker reports inflight == 0 (bounded).
+      2. Prometheus scrapes every ~5s, so a freshly-read counter can be stale —
+         wait one scrape interval so the baseline reflects the true 'now'.
+    """
+    # 1) Wait for inflight to drain (max ~8s).
+    for _ in range(16):
+        inflight = _prom("sum(invoker_inflight)")
+        if inflight is None or inflight == 0:
+            break
+        time.sleep(0.5)
+    # 2) Let Prometheus capture the settled state, then baseline.
+    time.sleep(_SCRAPE_INTERVAL + 0.5)
+    _capture_baseline()
+
+
 @app.get("/api/metrics")
 def metrics():
     raw = _raw_metrics()
@@ -201,7 +229,7 @@ def stream_topic(name: str):
         consumer = Consumer({
             "bootstrap.servers": BOOTSTRAP,
             "group.id": f"panel-stream-{uuid.uuid4().hex[:8]}",
-            "auto.offset.reset": "latest",  # only new arrivals
+            "auto.offset.reset": "latest",  # live only — only messages from now on
             "enable.auto.commit": False,
         })
         consumer.subscribe([topic])
